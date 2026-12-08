@@ -1,6 +1,7 @@
 ---
 import Copy from '@lucide/astro/icons/copy'
 import type { Locale, ProjectDefinition } from '@weapp-io/project-catalog/types'
+import { theaterLqip, type TheaterLqipKey } from '../../lib/theater-lqip'
 interface Props { locale: Locale; projects: { id: string; data: ProjectDefinition }[] }
 const { locale, projects } = Astro.props
 const zh = locale === 'zh-CN'
@@ -41,12 +42,16 @@ const exhibits = [
 ].map(item => {
   const project = projects.find(p => p.id === item.id)!.data
   const suffix = zh ? '' : '-en'
+  const darkKey = `${item.file}${suffix}` as TheaterLqipKey
+  const lightKey = `${item.file}${suffix}-light` as TheaterLqipKey
   return {
     ...item,
-    darkAvif: `/media/projects/${item.file}${suffix}.avif`,
-    darkWebp: `/media/projects/${item.file}${suffix}.webp`,
-    lightAvif: `/media/projects/${item.file}${suffix}-light.avif`,
-    lightWebp: `/media/projects/${item.file}${suffix}-light.webp`,
+    darkAvif: `/media/projects/${darkKey}.avif`,
+    darkWebp: `/media/projects/${darkKey}.webp`,
+    lightAvif: `/media/projects/${lightKey}.avif`,
+    lightWebp: `/media/projects/${lightKey}.webp`,
+    darkLqip: theaterLqip[darkKey],
+    lightLqip: theaterLqip[lightKey],
     title: project.locales[locale].name,
     logo: project.logo,
     cmd: project.installCommand ?? project.quickStart?.command,
@@ -65,18 +70,42 @@ const exhibits = [
         </a>)}
       </nav>
       <div class="tilt-stage">
-        {exhibits.map(p => <div class="tilted-card" id={'demo-' + p.id} data-tilt>
+        {exhibits.map((p, index) => <div class="tilted-card" id={'demo-' + p.id} data-tilt>
           <div class="screen-bar"><span class="bar-left"><span class="live-dot"></span>{p.label[lang]}</span><span class="bar-ver">{p.role[lang]}</span></div>
           <div class="stage-canvas">
             <div class="screen-media">
-              <picture class="stage-picture stage-picture--for-dark">
-                <source srcset={p.lightAvif} type="image/avif" />
-                <img src={p.lightWebp} alt={p.label[lang]} width="800" height="960" loading="lazy" decoding="async" />
-              </picture>
-              <picture class="stage-picture stage-picture--for-light">
-                <source srcset={p.darkAvif} type="image/avif" />
-                <img src={p.darkWebp} alt={p.label[lang]} width="800" height="960" loading="lazy" decoding="async" />
-              </picture>
+              <div
+                class="media-frame"
+                data-media-frame
+                style={`--lqip-for-dark: url('${p.lightLqip}'); --lqip-for-light: url('${p.darkLqip}');`}
+              >
+                <span class="media-lqip" aria-hidden="true"></span>
+                <picture class="stage-picture stage-picture--for-dark">
+                  <source srcset={p.lightAvif} type="image/avif" />
+                  <img
+                    src={p.lightWebp}
+                    data-avif={p.lightAvif}
+                    alt={p.label[lang]}
+                    width="800"
+                    height="960"
+                    loading={index === 0 ? 'eager' : 'lazy'}
+                    fetchpriority={index === 0 ? 'high' : undefined}
+                    decoding="async"
+                  />
+                </picture>
+                <picture class="stage-picture stage-picture--for-light">
+                  <source srcset={p.darkAvif} type="image/avif" />
+                  <img
+                    src={p.darkWebp}
+                    data-avif={p.darkAvif}
+                    alt={p.label[lang]}
+                    width="800"
+                    height="960"
+                    loading="lazy"
+                    decoding="async"
+                  />
+                </picture>
+              </div>
             </div>
             <aside class="stage-aside">
               <div class="aside-stat"><small>{zh ? '痛点' : 'Pain point'}</small><strong>{p.problem[lang]}</strong></div>
@@ -97,6 +126,152 @@ const exhibits = [
   import { enhanceStage } from './home-stage'
   const theater = document.getElementById('theater')!
   enhanceStage(theater, 0)
+
+  const frames = [...theater.querySelectorAll<HTMLElement>('[data-media-frame]')]
+  const tabs = [...theater.querySelectorAll<HTMLAnchorElement>('[data-tabs] a')]
+  const preloadedUrls = new Set<string>()
+  const saveData = Boolean((navigator as Navigator & { connection?: { saveData?: boolean } }).connection?.saveData)
+  let preferAvif: boolean | null = null
+
+  function isLightTheme() {
+    return document.documentElement.dataset.theme === 'light'
+  }
+
+  function getPictureImg(frame: HTMLElement, forLightTheme: boolean) {
+    return frame.querySelector<HTMLImageElement>(
+      forLightTheme ? '.stage-picture--for-light img' : '.stage-picture--for-dark img',
+    )!
+  }
+
+  function resolvePreloadSrc(img: HTMLImageElement) {
+    if (img.currentSrc) {
+      if (img.currentSrc.endsWith('.avif')) {
+        preferAvif = true
+      }
+      else if (img.currentSrc.endsWith('.webp')) {
+        preferAvif = false
+      }
+      return img.currentSrc
+    }
+    return preferAvif === false ? img.src : (img.dataset.avif ?? img.src)
+  }
+
+  function preloadImage(img: HTMLImageElement) {
+    if (saveData) {
+      return
+    }
+    const url = resolvePreloadSrc(img)
+    if (!url || preloadedUrls.has(url)) {
+      return
+    }
+    preloadedUrls.add(url)
+    const loader = new Image()
+    loader.decoding = 'async'
+    loader.src = url
+    if (typeof loader.decode === 'function') {
+      loader.decode().catch(() => {})
+    }
+  }
+
+  function revealFrame(frame: HTMLElement) {
+    const img = getPictureImg(frame, isLightTheme())
+    img.loading = 'eager'
+    if (img.complete && img.naturalWidth > 0) {
+      resolvePreloadSrc(img)
+      delete frame.dataset.pending
+      frame.dataset.loaded = 'true'
+      return
+    }
+    delete frame.dataset.loaded
+    frame.dataset.pending = 'true'
+    const finish = () => {
+      if (getPictureImg(frame, isLightTheme()) !== img) {
+        return
+      }
+      resolvePreloadSrc(img)
+      const commit = () => {
+        if (getPictureImg(frame, isLightTheme()) !== img) {
+          return
+        }
+        delete frame.dataset.pending
+        frame.dataset.loaded = 'true'
+      }
+      if (typeof img.decode === 'function' && img.naturalWidth > 0) {
+        img.decode().catch(() => {}).finally(() => requestAnimationFrame(commit))
+      }
+      else {
+        requestAnimationFrame(commit)
+      }
+    }
+    img.addEventListener('load', finish, { once: true })
+    img.addEventListener('error', () => {
+      delete frame.dataset.pending
+    }, { once: true })
+  }
+
+  function warmTheaterImages() {
+    const light = isLightTheme()
+    for (const frame of frames) {
+      preloadImage(getPictureImg(frame, light))
+    }
+    const warmOpposite = () => {
+      for (const frame of frames) {
+        preloadImage(getPictureImg(frame, !light))
+      }
+    }
+    if (typeof window.requestIdleCallback === 'function') {
+      window.requestIdleCallback(warmOpposite, { timeout: 1500 })
+    }
+    else {
+      globalThis.setTimeout(warmOpposite, 600)
+    }
+  }
+
+  // Reveal active panel immediately on mount, and warm all tabs once near viewport.
+  for (const frame of frames) {
+    const panel = frame.closest<HTMLElement>('[role="tabpanel"]')
+    if (panel && !panel.hidden) {
+      revealFrame(frame)
+    }
+  }
+
+  tabs.forEach((tab, index) => {
+    const frame = frames[index]
+    if (!frame) {
+      return
+    }
+    const warm = () => preloadImage(getPictureImg(frame, isLightTheme()))
+    tab.addEventListener('pointerenter', warm, { passive: true })
+    tab.addEventListener('focus', warm)
+    tab.addEventListener('click', () => revealFrame(frame))
+    tab.addEventListener('keydown', () => queueMicrotask(() => {
+      const visibleFrame = frames.find(item => !item.closest<HTMLElement>('[role="tabpanel"]')?.hidden)
+      if (visibleFrame) {
+        revealFrame(visibleFrame)
+      }
+    }))
+  })
+
+  if ('IntersectionObserver' in window) {
+    const observer = new IntersectionObserver((entries) => {
+      if (entries.some(entry => entry.isIntersecting)) {
+        warmTheaterImages()
+        observer.disconnect()
+      }
+    }, { rootMargin: '500px 0px' })
+    observer.observe(theater)
+  }
+  else {
+    warmTheaterImages()
+  }
+
+  new MutationObserver(() => {
+    const visibleFrame = frames.find(item => !item.closest<HTMLElement>('[role="tabpanel"]')?.hidden)
+    if (visibleFrame) {
+      revealFrame(visibleFrame)
+    }
+  }).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] })
+
   for (const button of theater.querySelectorAll<HTMLButtonElement>('.cmd-copy-btn')) {
     const label = button.querySelector<HTMLElement>('[aria-live]')!
     const initial = label.textContent
@@ -252,21 +427,66 @@ const exhibits = [
   padding: 24px 26px;
   align-items: center;
 }
-.screen-media { display: grid; place-items: center; height: 410px; }
-.screen-media img {
+.screen-media { display: grid; place-items: center; height: 410px; min-height: 0; }
+.media-frame {
+  position: relative;
+  height: 100%;
+  aspect-ratio: 5 / 6;
   max-width: 100%;
-  max-height: 100%;
-  object-fit: contain;
   border-radius: 16px;
+  overflow: hidden;
   border: 1px solid rgba(255, 255, 255, 0.14);
+  background: #f4f8f6;
   box-shadow: 0 24px 52px -12px rgba(0, 0, 0, 0.68), 0 6px 18px rgba(0, 0, 0, 0.36);
-  transition: opacity 0.22s, transform 0.24s, filter 0.22s;
 }
-:global([data-theme="light"]) .screen-media img {
+:global([data-theme="light"]) .media-frame {
   border-color: rgba(15, 23, 42, 0.14);
+  background: #080d12;
   box-shadow: 0 18px 38px -10px rgba(15, 23, 42, 0.24), 0 4px 12px -2px rgba(15, 23, 42, 0.1);
 }
-.screen-media img.swapping { opacity: 0; filter: blur(8px); transform: scale(0.96); }
+.media-lqip {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  background-image: var(--lqip-for-dark);
+  background-size: cover;
+  background-position: center;
+  filter: blur(10px) saturate(1.15);
+  transform: scale(1.06);
+  opacity: 1;
+  transition: opacity 0.42s cubic-bezier(0.16, 1, 0.3, 1);
+  pointer-events: none;
+}
+:global([data-theme="light"]) .media-lqip {
+  background-image: var(--lqip-for-light);
+}
+.media-frame[data-loaded="true"] .media-lqip {
+  opacity: 0;
+}
+.screen-media .stage-picture { display: contents; }
+.screen-media .stage-picture--for-light { display: none; }
+:global([data-theme="light"]) .screen-media .stage-picture--for-dark { display: none; }
+:global([data-theme="light"]) .screen-media .stage-picture--for-light { display: contents; }
+.media-frame img {
+  position: relative;
+  z-index: 2;
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  opacity: 1;
+  filter: blur(0);
+  transform: scale(1);
+  transition:
+    opacity 0.42s cubic-bezier(0.16, 1, 0.3, 1),
+    filter 0.48s cubic-bezier(0.16, 1, 0.3, 1),
+    transform 0.48s cubic-bezier(0.16, 1, 0.3, 1);
+}
+.media-frame[data-pending="true"] img {
+  opacity: 0;
+  filter: blur(12px);
+  transform: scale(1.03);
+}
 .stage-aside { display: grid; gap: 12px; }
 .aside-stat {
   padding: 15px 16px;
@@ -318,15 +538,12 @@ const exhibits = [
 .cmd-copy-btn code { font-family: var(--font-mono); font-size: 12.5px; line-height: 1.45; color: var(--jade); }
 .tilt-stage { flex-direction: column; gap: 12px; min-width: 0; }
 .tilted-card[hidden] { display: none; }
-.screen-media { min-height: 0; }
-.screen-media .stage-picture { display: contents; }
-.screen-media .stage-picture--for-light { display: none; }
-:global([data-theme="light"]) .screen-media .stage-picture--for-dark { display: none; }
-:global([data-theme="light"]) .screen-media .stage-picture--for-light { display: contents; }
-.screen-media img { width: auto; height: 100%; min-height: 0; }
 .cmd-copy-btn, .stage-aside { min-width: 0; } .cmd-copy-btn code { overflow-wrap: anywhere; }
 .tilted-card { scroll-margin-top: 100px; }
 @media (max-width: 980px) { .theater-grid { grid-template-columns: minmax(0, 1fr); } }
 @media (max-width: 640px) { .theater { padding: 52px 0; } .stage-canvas { grid-template-columns: minmax(0, 1fr); padding: 16px; gap: 16px; } .screen-media { height: 360px; } .screen-bar { gap: 10px; } }
-@media (prefers-reduced-motion: reduce) { .tilted-card, .spotlight-card::after, .cmd-copy-btn { transition: none; } }
+@media (prefers-reduced-motion: reduce) {
+  .tilted-card, .spotlight-card::after, .cmd-copy-btn, .media-lqip, .media-frame img { transition: none; }
+  .media-frame[data-pending="true"] img { filter: none; transform: none; }
+}
 </style>
